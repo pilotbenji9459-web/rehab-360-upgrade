@@ -12,6 +12,7 @@ import {
   StaffRole,
   InstitutionConfig,
   isDeploymentMode,
+  isModeLocked,
   setApplicationMode,
   DEPLOYMENT_DB_FILE,
   loadDatabase,
@@ -259,6 +260,7 @@ app.get(
 );
 
 app.post('/api/system/mode', authenticateToken, requireRoles(['Administrator']), (req: AuthenticatedRequest, res: Response): void => {
+  if (isModeLocked()) { res.status(403).json({ error: 'Application mode is locked by the server configuration (APP_MODE_LOCKED).' }); return; }
   const mode = req.body?.mode;
   if (mode !== 'demo' && mode !== 'deployment') { res.status(400).json({ error: 'Mode must be demo or deployment.' }); return; }
   if ((mode === 'deployment') === isDeploymentMode()) { res.json({ success: true, mode, database_file: path.basename(DB.getActiveDbFile()) }); return; }
@@ -394,6 +396,32 @@ app.patch(
 // AUTHENTICATION ROUTES
 // -------------------------------------------------------------
 
+// -------------------------------------------------------------
+// Login throttling (in-memory, no extra dependency)
+// -------------------------------------------------------------
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 8;
+const loginFailures = new Map<string, { count: number; first: number }>();
+
+function loginKey(req: express.Request, email: unknown): string {
+  return `${req.ip || 'unknown'}|${String(email || '').toLowerCase()}`;
+}
+function isLoginBlocked(key: string): boolean {
+  const entry = loginFailures.get(key);
+  if (!entry) return false;
+  if (Date.now() - entry.first > LOGIN_WINDOW_MS) { loginFailures.delete(key); return false; }
+  return entry.count >= LOGIN_MAX_FAILURES;
+}
+function recordLoginFailure(key: string): void {
+  const entry = loginFailures.get(key);
+  if (!entry || Date.now() - entry.first > LOGIN_WINDOW_MS) loginFailures.set(key, { count: 1, first: Date.now() });
+  else entry.count += 1;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of loginFailures) if (now - v.first > LOGIN_WINDOW_MS) loginFailures.delete(k);
+}, LOGIN_WINDOW_MS).unref();
+
 // POST /api/auth/login
 app.post('/api/auth/login', async (req, res): Promise<void> => {
   const { email, password } = req.body;
@@ -402,8 +430,15 @@ app.post('/api/auth/login', async (req, res): Promise<void> => {
     return;
   }
 
+  const throttleKey = loginKey(req, email);
+  if (isLoginBlocked(throttleKey)) {
+    res.status(429).json({ error: 'Too many failed sign-in attempts. Please wait 15 minutes and try again.' });
+    return;
+  }
+
   const user = DB.findUserByEmail(email);
   if (!user) {
+    recordLoginFailure(throttleKey);
     DB.logAuditEvent({
       institution_id: DB.getInstitution().id,
       actor_id: 'unknown',
@@ -421,14 +456,18 @@ app.post('/api/auth/login', async (req, res): Promise<void> => {
     return;
   }
 
-  if (user.status !== 'active') {
+  // Async bcrypt prevents one login from blocking all other requests.
+  const isValidPassword = await bcrypt.compare(password, user.password_hash);
+
+  // Only reveal a deactivated account to someone who proved they know the password,
+  // so the endpoint cannot be used to discover which emails are registered.
+  if (isValidPassword && user.status !== 'active') {
     res.status(403).json({ error: 'Account has been deactivated. Contact an administrator.' });
     return;
   }
 
-  // Async bcrypt prevents one login from blocking all other requests.
-  const isValidPassword = await bcrypt.compare(password, user.password_hash);
   if (!isValidPassword) {
+    recordLoginFailure(throttleKey);
     DB.logAuditEvent({
       institution_id: user.institution_id,
       actor_id: user.id,
@@ -446,6 +485,7 @@ app.post('/api/auth/login', async (req, res): Promise<void> => {
     return;
   }
 
+  loginFailures.delete(throttleKey);
   DB.updateUserLogin(user.id);
   const token = generateToken(user);
 
@@ -525,8 +565,19 @@ app.post(
       return;
     }
 
+    // Demo mode keeps the published demo password. A real (deployment) institution must
+    // never create accounts with a publicly known or very short password.
+    const DEMO_DEFAULT_PASSWORD = 'RehabPath360!';
+    let initialPassword: string = temporary_password || DEMO_DEFAULT_PASSWORD;
+    if (isDeploymentMode()) {
+      if (typeof temporary_password !== 'string' || temporary_password.length < 8 || temporary_password === DEMO_DEFAULT_PASSWORD) {
+        res.status(400).json({ error: 'Enter a unique temporary password of at least 8 characters (the demo default password is not allowed on a live deployment).' });
+        return;
+      }
+      initialPassword = temporary_password;
+    }
     const salt = bcrypt.genSaltSync(10);
-    const passwordHash = bcrypt.hashSync(temporary_password || 'RehabPath360!', salt);
+    const passwordHash = bcrypt.hashSync(initialPassword, salt);
 
     const newUser = DB.addUser({
       id: `usr-${Date.now()}`,

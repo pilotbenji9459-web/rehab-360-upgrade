@@ -24,7 +24,12 @@ function getJwtSecret(): string {
 
   return 'rehabpath360-local-demo-only-secret-not-for-production';
 }
-const SESSION_EXPIRY = '2h';
+// Session length. Honours SESSION_TIMEOUT_MINUTES (documented in .env.example);
+// falls back to the previous 2 hours when unset or invalid.
+function getSessionExpirySeconds(): number {
+  const minutes = Number(process.env.SESSION_TIMEOUT_MINUTES);
+  return Number.isFinite(minutes) && minutes >= 5 && minutes <= 1440 ? Math.round(minutes * 60) : 2 * 60 * 60;
+}
 
 export interface AuthUserPayload {
   id: string;
@@ -50,7 +55,7 @@ export function generateToken(user: UserAccount): string {
     badge_number: user.badge_number,
     department: user.department,
   };
-  return jwt.sign(payload, getJwtSecret(), { expiresIn: SESSION_EXPIRY });
+  return jwt.sign(payload, getJwtSecret(), { expiresIn: getSessionExpirySeconds() });
 }
 
 export function authenticateToken(

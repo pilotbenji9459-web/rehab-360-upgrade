@@ -181,10 +181,17 @@ export const DEPLOYMENT_DB_FILE = path.join(DATA_DIR, 'rehabpath360.deployment.d
 export const LEGACY_DB_FILE = path.join(DATA_DIR, 'rehabpath360.db.json');
 const MODE_FILE = path.join(DATA_DIR, 'rehabpath360.mode.json');
 
+// When APP_MODE_LOCKED=true the mode comes only from the environment: the saved
+// mode file is ignored and /api/system/mode refuses to switch. Opt-in, so the
+// existing demo/deployment switch in the UI behaves as before unless enabled.
+export function isModeLocked(): boolean {
+  return process.env.APP_MODE_LOCKED === 'true';
+}
+
 // Check if currently running in deployment mode
 export function isDeploymentMode(): boolean {
   try {
-    if (fs.existsSync(MODE_FILE)) {
+    if (!isModeLocked() && fs.existsSync(MODE_FILE)) {
       const saved = JSON.parse(fs.readFileSync(MODE_FILE, 'utf-8'));
       if (saved.mode === 'deployment' || saved.mode === 'demo') return saved.mode === 'deployment';
     }
