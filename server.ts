@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
 import express, { Response } from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -40,6 +41,15 @@ const HOST = '0.0.0.0';
 const isProduction = process.env.NODE_ENV === 'production';
 
 // Body parsing
+// Basic hardening headers. Deliberately no CSP / frame-ancestors, so the UI
+// (inline styles, embedded previews) is unaffected.
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
@@ -580,7 +590,7 @@ app.post(
     const passwordHash = bcrypt.hashSync(initialPassword, salt);
 
     const newUser = DB.addUser({
-      id: `usr-${Date.now()}`,
+      id: `usr-${Date.now()}-${randomUUID().slice(0, 8)}`,
       institution_id: user.institution_id,
       email: email.toLowerCase(),
       password_hash: passwordHash,
@@ -1235,7 +1245,7 @@ app.post(
     }
 
     const note = DB.addClinicalNote({
-      id: `cn-${Date.now()}`,
+      id: `cn-${Date.now()}-${randomUUID().slice(0, 8)}`,
       institution_id: user.institution_id,
       case_id: caseId,
       author_id: user.id,
@@ -1430,7 +1440,7 @@ app.post(
 
       // Record document in persistent database
       const doc = DB.addDocument({
-        id: `doc-${Date.now()}`,
+        id: `doc-${Date.now()}-${randomUUID().slice(0, 8)}`,
         institution_id: user.institution_id,
         case_id: targetCase ? targetCase.id : 'unassigned',
         filename: uniqueFilename,
